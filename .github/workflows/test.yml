@@ -161,7 +161,7 @@ jobs:
         run: supabase start
 
       - name: Create Mockatoo custom OIDC provider
-        run: sh supabase/create-mockatoo-provider.sh
+        run: npx -y @mockatoo/mockatoo@0.3.0 supabase init --providers google
 
       - name: Install dependencies
         working-directory: web
