@@ -2,6 +2,7 @@
 
 import { Suspense, useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
+import { GOOGLE_PROVIDER } from '@/lib/supabase/oauth'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { getAuthErrorMessage, withAuthTimeout } from '@/lib/auth-errors'
 import { rememberReturnPath, safeReturnPath, withReturnTo } from '@/lib/returnTo'
@@ -54,7 +55,7 @@ function LoginFormInner() {
       const supabase = createClient()
       const { error } = await withAuthTimeout(
         supabase.auth.signInWithOAuth({
-          provider: 'google',
+          provider: GOOGLE_PROVIDER,
           options: { redirectTo: `${window.location.origin}/callback` },
         }),
       )

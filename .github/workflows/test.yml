@@ -137,6 +137,64 @@ jobs:
         working-directory: web
         run: npm test
 
+  e2e:
+    name: Web sign-in e2e (local Supabase)
+    runs-on: ubuntu-latest
+    env:
+      MOCKATOO_TEST_EMAIL: ${{ secrets.MOCKATOO_TEST_EMAIL }}
+      MOCKATOO_TEST_PASSWORD: ${{ secrets.MOCKATOO_TEST_PASSWORD }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.6.0
+
+      - name: Start local Supabase stack
+        run: supabase start
+
+      - name: Create Mockatoo custom OIDC provider
+        run: npx -y @mockatoo/mockatoo@0.3.0 supabase init --providers google
+
+      - name: Install dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Install Playwright chromium
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+
+      - name: Export Supabase URL and anon key
+        run: |
+          eval "$(supabase status -o env)"
+          {
+            echo "NEXT_PUBLIC_SUPABASE_URL=$API_URL"
+            if [ -n "$ANON_KEY" ]; then
+              echo "NEXT_PUBLIC_SUPABASE_ANON_KEY=$ANON_KEY"
+            else
+              echo "NEXT_PUBLIC_SUPABASE_ANON_KEY=$PUBLISHABLE_KEY"
+            fi
+          } >> "$GITHUB_ENV"
+
+      - name: Warn about missing Mockatoo test credentials
+        if: env.MOCKATOO_TEST_EMAIL == ''
+        run: echo "::notice::MOCKATOO_TEST_EMAIL/PASSWORD not set; the full sign-in test will skip"
+
+      - name: Run Playwright e2e tests
+        working-directory: web
+        run: npm run test:e2e
+
+      - name: Stop local Supabase stack
+        if: always()
+        run: supabase stop --no-backup
+
   extension:
     name: Extension tests and package validation
     runs-on: ubuntu-latest

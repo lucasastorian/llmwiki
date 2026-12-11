@@ -13,6 +13,8 @@ venv/
 dist/
 *.egg-info/
 *.tsbuildinfo
+web/test-results/
+web/playwright-report/
 
 # Secrets — NEVER commit
 .env
