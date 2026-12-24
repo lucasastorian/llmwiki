@@ -4,6 +4,7 @@ import hashlib
 import logging
 import re
 from dataclasses import dataclass
+from itertools import pairwise
 
 import asyncpg
 
@@ -112,36 +113,33 @@ def _enforce_max_chars(chunks: list[Chunk]) -> list[Chunk]:
             continue
         # Distinct start_char per piece so consumers can derive its end as start_char + len(content).
         base = c.start_char or 0
-        offset = 0
-        for piece in _split_oversized(c.content):
+        for offset, piece in _split_oversized(c.content):
             result.append(Chunk(
                 index=len(result), content=piece, page=c.page,
                 start_char=base + offset, token_count=_estimate_tokens(piece),
                 header_breadcrumb=c.header_breadcrumb,
             ))
-            offset += len(piece)
     return result
 
 
-def _split_oversized(text: str) -> list[str]:
-    parts = SENTENCE_RE.split(text)
-    pieces: list[str] = []
-    current = ""
-    for part in parts:
-        candidate = (current + " " + part).strip() if current else part
-        if len(candidate) <= MAX_CHUNK_CHARS:
-            current = candidate
-        else:
-            if current:
-                pieces.append(current)
-            if len(part) <= MAX_CHUNK_CHARS:
-                current = part
-            else:
-                for i in range(0, len(part), MAX_CHUNK_CHARS):
-                    pieces.append(part[i:i + MAX_CHUNK_CHARS])
-                current = ""
-    if current:
-        pieces.append(current)
+def _split_oversized(text: str) -> list[tuple[int, str]]:
+    """Keep offsets in the original text, including whitespace between sentences."""
+    boundaries = [(0, 0)] + [m.span() for m in SENTENCE_RE.finditer(text)]
+    boundaries.append((len(text), len(text)))
+    pieces: list[tuple[int, str]] = []
+    start = 0
+    for (previous_end, sentence_start), (end, next_start) in pairwise(boundaries):
+        if end - start <= MAX_CHUNK_CHARS:
+            continue
+        if start < previous_end:
+            pieces.append((start, text[start:previous_end]))
+        start = sentence_start
+        if end - start > MAX_CHUNK_CHARS:
+            for i in range(start, end, MAX_CHUNK_CHARS):
+                pieces.append((i, text[i:min(i + MAX_CHUNK_CHARS, end)]))
+            start = next_start
+    if start < len(text):
+        pieces.append((start, text[start:]))
     return pieces
 
 

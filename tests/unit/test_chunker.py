@@ -121,6 +121,17 @@ class TestEnforceMaxCharsAssignsPerPieceStartChar:
         for a, b in zip(starts, starts[1:]):
             assert b > a
 
+    def test_oversized_chunk_preserves_sentence_offsets(self):
+        from services.chunker import MAX_CHUNK_CHARS
+
+        text = "a" * (MAX_CHUNK_CHARS - 1) + ".   Next!\t  Last."
+        chunks = chunk_text(text, page=7, start_char_offset=1000)
+        assert chunks[1].content == "Next!\t  Last."
+        assert chunks[1].start_char == 1000 + text.index("Next!")
+        for chunk in chunks:
+            start = chunk.start_char - 1000
+            assert chunk.content == text[start:start + len(chunk.content)]
+
     def test_under_limit_chunks_unchanged(self):
         # Long enough to clear the chunker's minimum-token threshold.
         text = "This is a properly sized paragraph with enough words to actually be chunked. " * 4
