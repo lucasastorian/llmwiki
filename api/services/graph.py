@@ -10,6 +10,14 @@ from services.references import build_lookup_maps, extract_references
 
 logger = logging.getLogger(__name__)
 
+_LOCAL_REFERENCE_BATCH_SIZE = 256
+_UPSERT_LOCAL_REFERENCE = (
+    "INSERT INTO document_references (id, source_document_id, target_document_id, reference_type, page) "
+    "VALUES (?, ?, ?, ?, ?) "
+    "ON CONFLICT (source_document_id, target_document_id, reference_type) "
+    "DO UPDATE SET page = excluded.page WHERE excluded.reference_type = 'cites'"
+)
+
 
 def _parse_json(raw, default=None):
     """Safely parse a JSON string or return the value if already parsed."""
@@ -204,6 +212,7 @@ async def rebuild_local(db, user_id: str) -> dict:
 
             total_cites = 0
             total_links = 0
+            batch: list[tuple] = []
 
             for page in wiki_pages:
                 content = page["content"] or ""
@@ -217,24 +226,21 @@ async def rebuild_local(db, user_id: str) -> dict:
                 )
 
                 for edge in edges:
-                    if edge["type"] == "cites":
-                        await db.execute(
-                            "INSERT INTO document_references (id, source_document_id, target_document_id, reference_type, page) "
-                            "VALUES (?, ?, ?, 'cites', ?) "
-                            "ON CONFLICT (source_document_id, target_document_id, reference_type) "
-                            "DO UPDATE SET page = excluded.page",
-                            (str(uuid.uuid4()), page["id"], edge["target_id"], edge["page"]),
-                        )
+                    is_citation = edge["type"] == "cites"
+                    batch.append((
+                        str(uuid.uuid4()), page["id"], edge["target_id"],
+                        "cites" if is_citation else "links_to", edge["page"] if is_citation else None,
+                    ))
+                    if is_citation:
                         total_cites += 1
                     else:
-                        await db.execute(
-                            "INSERT INTO document_references (id, source_document_id, target_document_id, reference_type) "
-                            "VALUES (?, ?, ?, 'links_to') "
-                            "ON CONFLICT (source_document_id, target_document_id, reference_type) DO NOTHING",
-                            (str(uuid.uuid4()), page["id"], edge["target_id"]),
-                        )
                         total_links += 1
+                    if len(batch) == _LOCAL_REFERENCE_BATCH_SIZE:
+                        await db.executemany(_UPSERT_LOCAL_REFERENCE, batch)
+                        batch.clear()
 
+            if batch:
+                await db.executemany(_UPSERT_LOCAL_REFERENCE, batch)
             await db.commit()
         except Exception:
             await db.rollback()
