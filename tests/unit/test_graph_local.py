@@ -64,6 +64,31 @@ async def test_rebuild_local_builds_citation_edges():
     await db.close()
 
 
+async def test_rebuild_local_batches_mixed_edges_in_order(monkeypatch):
+    import services.graph as graph
+
+    db = await _init_db()
+    try:
+        paper = await _insert_doc(db, "paper.pdf", "/", "source", "pdf", None, 1)
+        wiki = await _insert_doc(db, "index.md", "/wiki/", "wiki", "md", "text", 2)
+        target = await _insert_doc(db, "target.md", "/wiki/", "wiki", "md", None, 3)
+        monkeypatch.setattr(graph, "_LOCAL_REFERENCE_BATCH_SIZE", 2)
+        monkeypatch.setattr(graph, "extract_references", lambda *_: [
+            {"type": "cites", "target_id": paper, "page": 3},
+            {"type": "links_to", "target_id": target},
+            {"type": "cites", "target_id": paper, "page": 7},
+        ])
+
+        assert await graph.rebuild_local(db, USER_ID) == {"citations": 2, "links": 1}
+        cursor = await db.execute(
+            "SELECT source_document_id, target_document_id, reference_type, page "
+            "FROM document_references ORDER BY reference_type"
+        )
+        assert await cursor.fetchall() == [(wiki, paper, "cites", 7), (wiki, target, "links_to", None)]
+    finally:
+        await db.close()
+
+
 async def test_rebuild_local_rolls_back_on_failure(monkeypatch):
     import services.graph as graph
     from services.graph import rebuild_local
@@ -92,3 +117,33 @@ async def test_rebuild_local_rolls_back_on_failure(monkeypatch):
     assert await _ref_count(db) == 1
 
     await db.close()
+
+
+async def test_rebuild_local_rolls_back_completed_batches(monkeypatch):
+    import services.graph as graph
+
+    db = await _init_db()
+    try:
+        wiki = await _insert_doc(db, "index.md", "/wiki/", "wiki", "md", "text", 1)
+        original = await _insert_doc(db, "original.md", "/wiki/", "wiki", "md", None, 2)
+        target = await _insert_doc(db, "target.md", "/wiki/", "wiki", "md", None, 3)
+        await db.execute("PRAGMA foreign_keys = ON")
+        await db.execute(
+            "INSERT INTO document_references (id, source_document_id, target_document_id, reference_type) "
+            "VALUES (?, ?, ?, 'links_to')",
+            (str(uuid.uuid4()), wiki, original),
+        )
+        await db.commit()
+        monkeypatch.setattr(graph, "_LOCAL_REFERENCE_BATCH_SIZE", 1)
+        monkeypatch.setattr(graph, "extract_references", lambda *_: [
+            {"type": "links_to", "target_id": target},
+            {"type": "links_to", "target_id": str(uuid.uuid4())},
+        ])
+
+        with pytest.raises(aiosqlite.IntegrityError):
+            await graph.rebuild_local(db, USER_ID)
+
+        cursor = await db.execute("SELECT target_document_id FROM document_references")
+        assert await cursor.fetchall() == [(original,)]
+    finally:
+        await db.close()
